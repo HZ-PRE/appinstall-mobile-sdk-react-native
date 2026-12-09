@@ -80,7 +80,6 @@ export function immutable(r?: InstallAttributionResponse): boolean {
   return (
     !!r?.isFinal &&
     !!r.installId &&
-    r.reason !== "retry_window_expired" &&
     ((r.attributionStatus === "matched" &&
       r.attributed &&
       (!!r.deepLinkData || r.reason === "already_matched")) ||

@@ -6,7 +6,7 @@ import { AppInstallSDK } from "../src/AppInstallSDK";
 import type { AppInstallConfig } from "../src/types";
 
 it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
-  "fresh Go/PG/Redis: five credential paths, probability, events and restart caching",
+  "fresh Go/PG/Redis: credential paths, probability, events and final results after restart",
   async () => {
     const f = JSON.parse(
       readFileSync(process.env.APPINSTALL_RN_FIXTURE!, "utf8"),
@@ -106,6 +106,32 @@ it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
         } finally {
           sdk.dispose();
         }
+      }
+      rn.Platform.OS = "android";
+      const noClickConfig: AppInstallConfig = {
+        ...config,
+        ...f.zeroCandidateApp,
+        deviceId: "consented-rn-id-zero",
+      };
+      let sdk = new AppInstallSDK();
+      try {
+        const first = await sdk.init(noClickConfig);
+        expect(first).toMatchObject({
+          attributionStatus: "unmatched",
+          attributed: false,
+          reason: "no_candidates_in_scope",
+          isFinal: true,
+        });
+        expect(first.retryAfterMs).toBeUndefined();
+        const calls = request.mock.calls.length;
+        sdk.dispose();
+        sdk = new AppInstallSDK();
+        expect(await sdk.init(noClickConfig)).toEqual(first);
+        expect(await sdk.getAttribution()).toEqual(first);
+        expect(request.mock.calls.length).toBe(calls);
+        await sdk.clearData();
+      } finally {
+        sdk.dispose();
       }
     } finally {
       vi.unstubAllGlobals();

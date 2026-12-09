@@ -67,9 +67,18 @@ describe("current protocol", () => {
       { ...finalResult, attributionStatus: "pending" },
     ])
       expect(() => parseResult(raw)).toThrow();
-    expect(immutable({ ...finalResult, reason: "retry_window_expired" })).toBe(
-      false,
-    );
+  });
+  it("treats retry expiry as a final unmatched result", () => {
+    const result = parseResult({
+      ...finalResult,
+      attributed: false,
+      attributionStatus: "unmatched",
+      attributionMethod: "none",
+      attributionScope: "none",
+      deepLinkData: null,
+      reason: "retry_window_expired",
+    });
+    expect(immutable(result)).toBe(true);
   });
   it("parses app scoped hidden ciphertext without retaining unrelated clipboard", () => {
     const token =

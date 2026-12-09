@@ -25,7 +25,29 @@ interface State {
   invalidSource?: boolean;
   matched?: boolean;
   installId?: string;
+  finalUnmatched?: Pick<
+    InstallAttributionResponse,
+    "attributionMethod" | "attributionScope" | "reason" | "resultVersion"
+  >;
 }
+
+function finalState(state: State, result: InstallAttributionResponse): State {
+  return {
+    scope: state.scope,
+    instanceId: state.instanceId,
+    matched: result.attributed,
+    installId: result.installId,
+    ...(!result.attributed && {
+      finalUnmatched: {
+        attributionMethod: result.attributionMethod,
+        attributionScope: result.attributionScope,
+        reason: result.reason,
+        resultVersion: result.resultVersion,
+      },
+    }),
+  };
+}
+
 export class AttributionManager {
   private state?: State;
   private result?: InstallAttributionResponse;
@@ -87,7 +109,7 @@ export class AttributionManager {
           if (this.stopped) return;
           const raw = await this.source.readState();
           if (this.stopped) return;
-          const restored: State = raw
+          let restored: State = raw
             ? JSON.parse(raw)
             : {
                 scope: this.source.scope,
@@ -99,7 +121,7 @@ export class AttributionManager {
             !/^[a-f0-9-]{36}$/i.test(restored.instanceId)
           )
             throw new Error("Invalid installation state");
-          // Remove old response payloads; migrate only a committed success marker.
+          // Migrate final state without retaining business parameters.
           const old = (restored as State & { response?: unknown }).response;
           if (old !== undefined) {
             let result: InstallAttributionResponse | undefined;
@@ -107,16 +129,11 @@ export class AttributionManager {
               result = parseResult(old);
             } catch {}
             delete (restored as State & { response?: unknown }).response;
-            restored.matched =
-              !!result && immutable(result) && result.attributed;
-            if (result) restored.installId = result.installId;
-            if (restored.matched) {
-              for (const key of Object.keys(restored)) {
-                if (
-                  !["scope", "instanceId", "matched", "installId"].includes(key)
-                )
-                  delete (restored as unknown as Record<string, unknown>)[key];
-              }
+            if (result && immutable(result)) {
+              restored = finalState(restored, result);
+            } else {
+              restored.matched = false;
+              if (result) restored.installId = result.installId;
             }
           }
           if (
@@ -135,6 +152,16 @@ export class AttributionManager {
       const state = this.state;
       if (state.matched === true)
         return await this.deliver(previouslyMatched(state.installId!));
+      if (state.finalUnmatched !== undefined)
+        return await this.deliver(
+          parseResult({
+            ...state.finalUnmatched,
+            installId: state.installId,
+            attributed: false,
+            attributionStatus: "unmatched",
+            isFinal: true,
+          }),
+        );
       const needsSources =
         !state.sourceStates ||
         Object.values(state.sourceStates).includes("pending");
@@ -179,12 +206,7 @@ export class AttributionManager {
       if (this.stopped) return pending("stopped");
       // Commit to disk before exposing a final result. A failed write remains retryable.
       const next: State = immutable(result)
-        ? {
-            scope: state.scope,
-            instanceId: state.instanceId,
-            matched: result.attributed,
-            installId: result.installId,
-          }
+        ? finalState(state, result)
         : { ...state, matched: false, installId: result.installId };
       await this.source.writeState(JSON.stringify(next));
       this.state = next;

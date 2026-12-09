@@ -32,6 +32,15 @@ const finalResult = {
     customParameters: { inviter: "alice" },
   },
 };
+const finalUnmatched = {
+  ...finalResult,
+  attributed: false,
+  attributionStatus: "unmatched" as const,
+  attributionMethod: "none",
+  attributionScope: "none",
+  deepLinkData: null,
+  resultVersion: 2,
+};
 const managers: AttributionManager[] = [],
   sdks: AppInstallSDK[] = [];
 beforeEach(async () => {
@@ -434,29 +443,28 @@ it("callback failures do not change successful attribution and direct context wi
   );
   expect((await sdk.getAttribution()).isFinal).toBe(true);
 });
-it("no final response is published until durable result persistence succeeds", async () => {
-  const original = native.writeState.getMockImplementation()!;
-  native.writeState.mockImplementation(async (scope, value) => {
-    if (JSON.parse(value).matched) throw new Error("disk full");
-    await original(scope, value);
-  });
-  const { m, accept } = manager();
-  expect((await m.refresh()).isFinal).toBe(false);
-  expect(accept).not.toHaveBeenCalled();
-  expect(JSON.parse(native.states.get("app")!).response).toBeUndefined();
-});
-it("expired retry windows and invalid responses are never treated as immutable finals", async () => {
-  vi.useFakeTimers();
+it.each([finalResult, finalUnmatched])(
+  "a final $attributionStatus result is only published after persistence succeeds",
+  async (result) => {
+    const original = native.writeState.getMockImplementation()!;
+    native.writeState.mockImplementation(async (scope, value) => {
+      const state = JSON.parse(value);
+      if (state.matched || state.finalUnmatched) throw new Error("disk full");
+      await original(scope, value);
+    });
+    const { m, accept } = manager(vi.fn().mockResolvedValue(result));
+    expect((await m.refresh()).isFinal).toBe(false);
+    expect(accept).not.toHaveBeenCalled();
+    const saved = JSON.parse(native.states.get("app")!);
+    expect(saved.response).toBeUndefined();
+    expect(saved.finalUnmatched).toBeUndefined();
+  },
+);
+it("invalid responses are retryable", async () => {
   const request = vi
     .fn()
-    .mockResolvedValue({ ...finalResult, reason: "retry_window_expired" });
+    .mockResolvedValue({ installId: "broken", attributed: false });
   const { m } = manager(request);
-  await m.refresh();
-  await vi.advanceTimersByTimeAsync(6001);
-  await m.refresh();
-  expect(request).toHaveBeenCalledTimes(2);
-  request.mockResolvedValue({ installId: "broken", attributed: false });
-  await vi.advanceTimersByTimeAsync(6001);
   expect((await m.refresh()).reason).toBe("temporarily_unavailable");
 });
 it("two controllers in the same runtime share the persisted instance identity", async () => {
@@ -974,21 +982,67 @@ it("restart exposes success only, never replays installation parameters or start
   await next.init(config);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
-it("final unmatched may query on a new launch, without persisting a final result payload", async () => {
-  const first = manager(
-    vi.fn().mockResolvedValue({
-      ...finalResult,
-      attributed: false,
-      attributionStatus: "unmatched",
-      deepLinkData: null,
+it.each([
+  "no_candidates_in_scope",
+  "retry_window_expired",
+  "invalid_click_token",
+])(
+  "final %s survives restart without HTTP or collecting evidence",
+  async (reason) => {
+    vi.useFakeTimers();
+    const result = { ...finalUnmatched, reason };
+    const first = manager(vi.fn().mockResolvedValue(result));
+    expect(await first.m.start()).toEqual(result);
+    const foreground = rn.AppState.addEventListener.mock.calls[0][1];
+    foreground("background");
+    foreground("active");
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(await first.m.refresh()).toEqual(result);
+    expect(first.request).toHaveBeenCalledTimes(1);
+    await first.m.drain();
+    const saved = JSON.parse(native.states.get("app")!);
+    expect(saved.matched).toBe(false);
+    expect(saved.finalUnmatched).toEqual({
+      attributionMethod: "none",
+      attributionScope: "none",
+      reason,
+      resultVersion: 2,
+    });
+    expect(Object.keys(saved).sort()).toEqual(
+      ["scope", "instanceId", "matched", "installId", "finalUnmatched"].sort(),
+    );
+    const restarted = manager();
+    const collect = vi.spyOn(restarted.source, "collect");
+    const fingerprint = vi.spyOn(FingerprintCollector, "collect");
+    try {
+      expect(await restarted.m.start()).toEqual(result);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(await restarted.m.refresh()).toEqual(result);
+      expect(restarted.request).not.toHaveBeenCalled();
+      expect(collect).not.toHaveBeenCalled();
+      expect(fingerprint).not.toHaveBeenCalled();
+    } finally {
+      fingerprint.mockRestore();
+    }
+  },
+);
+it("an old matched=false marker can fetch and persist the final receipt once", async () => {
+  native.states.set(
+    "app",
+    JSON.stringify({
+      scope: "app",
+      instanceId: crypto.randomUUID(),
+      matched: false,
+      installId: finalUnmatched.installId,
     }),
   );
-  await first.m.refresh();
+  const first = manager(vi.fn().mockResolvedValue(finalUnmatched));
+  expect(await first.m.start()).toEqual(finalUnmatched);
+  expect(first.request).toHaveBeenCalledTimes(1);
   await first.m.drain();
-  expect(JSON.parse(native.states.get("app")!).matched).toBe(false);
-  const second = manager();
-  await second.m.refresh();
-  expect(second.request).toHaveBeenCalledTimes(1);
+  const restarted = manager();
+  expect(await restarted.m.start()).toEqual(finalUnmatched);
+  expect(restarted.request).not.toHaveBeenCalled();
 });
 it("a failed marker write cannot stop retries or report success", async () => {
   vi.useFakeTimers();

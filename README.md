@@ -42,9 +42,9 @@ await AppInstall.trackEvent('signup', {channel: 'app'});
 
 `init` 超过初始等待时间返回 pending，后台仍会完成已有请求。`getAttribution()`
 获取当前结果或触发重试；`getInstallData()` 仅返回当前 SDK 会话收到的最终安装参数，仅读内存、不触发网络。
-安装参数及完整响应不再落盘。仅持久化最终匹配成功标记及必要的应用、安装身份。重启后返回 attributed=true、isFinal=true、reason=already_matched、deepLinkData=null，不请求安装归因接口，也不重放安装参数回调。本地状态不恢复匹配算法或版本：attributionMethod/attributionScope 为 none，resultVersion 为 0。`retry_window_expired` 不视为不可变最终结果。
+SDK 持久化最终匹配成功标记或最终未匹配回执。成功匹配后，重启返回 `attributed=true`、`isFinal=true`、`reason=already_matched` 和 `deepLinkData=null`，匹配方法和范围为 `none`，结果版本为 `0`。最终未匹配回执保留安装 ID、归因方法、归因范围、原因和结果版本。两个终态在重启后均直接复用本地状态，省去设备指纹、凭证采集和安装归因请求。
 
-待定结果不会记为成功，未完成归因所需的信号和凭证仍用于重试；最终未匹配不阻止下次启动查询。升级时清除旧参数缓存，clearData() 会删除成功标记。事件上报与新深链解析独立运行。
+概率归因候选数为 0 时，服务端立即返回最终未匹配。重试窗口到期也是最终未匹配。待定安装保留完成归因所需的信号和凭证，按服务端指定的间隔重试。升级时清除旧参数缓存，`clearData()` 会删除本地安装归因状态。事件上报与新深链解析独立运行。
 
 ## 平台设置
 
