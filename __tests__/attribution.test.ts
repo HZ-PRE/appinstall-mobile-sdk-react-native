@@ -56,8 +56,10 @@ beforeEach(async () => {
   native.writeState.mockImplementation(async (scope, value) => {
     native.states.set(scope, value);
   });
-  native.readClipboard.mockResolvedValue(null);
-  native.readPackageSource.mockResolvedValue(null);
+  native.readPackageSource.mockResolvedValue(
+    "appinstall-package:v1:YXBw:11111111-1111-4111-8111-111111111111:" +
+      "a".repeat(43),
+  );
   native.readReferrer.mockResolvedValue({ status: "unavailable" });
   rn.Linking.getInitialURL.mockResolvedValue(null);
 });
@@ -72,7 +74,16 @@ function manager(
   scope = "app",
 ) {
   const transport = { request } as unknown as Transport,
-    source = new Sources(config, scope),
+    source = new Sources(
+      {
+        ...config,
+        desktopAdapter: {
+          readReceipt: async () =>
+            `ready|${Date.now()}|appinstall-desktop:v1:YXBw:${"a".repeat(43)}`,
+        },
+      },
+      scope,
+    ),
     accept = vi.fn(async () => {});
   const m = new AttributionManager(
     configure(config),
@@ -196,18 +207,10 @@ it("clear drains late network replies and prevents state recreation or callbacks
   expect(native.states.size).toBe(0);
   expect(accept).not.toHaveBeenCalled();
 });
-it("background collection does not touch clipboard or Play", async () => {
-  rn.AppState.currentState = "background";
-  const source = new Sources({ ...config, clipboardAttribution: true }, "app");
-  const result = await source.collect();
-  expect(result.sourceStates.clipboard).toBe("pending");
-  expect(native.readClipboard).not.toHaveBeenCalled();
-  expect(native.readReferrer).not.toHaveBeenCalled();
-});
 it("slow source uses a pending first snapshot and is read once", async () => {
   vi.useFakeTimers();
   let resolve!: (value: string | null) => void;
-  native.readClipboard.mockReturnValue(
+  native.readPackageSource.mockReturnValue(
     new Promise((r) => {
       resolve = r;
     }),
@@ -215,15 +218,16 @@ it("slow source uses a pending first snapshot and is read once", async () => {
   const source = new Sources({ ...config, clipboardAttribution: true }, "app");
   const reading = source.collect();
   await vi.advanceTimersByTimeAsync(201);
-  expect((await reading).sourceStates.clipboard).toBe("pending");
-  resolve("unrelated clipboard");
+  expect((await reading).sourceStates.apk).toBe("pending");
+  resolve("unrelated APK");
   await vi.advanceTimersByTimeAsync(1);
   const second = await source.collect();
   expect(second.evidence).toEqual([]);
-  expect(second.sourceStates.clipboard).toBe("complete");
-  expect(native.readClipboard).toHaveBeenCalledTimes(1);
+  expect(second.sourceStates.apk).toBe("complete");
+  expect(native.readPackageSource).toHaveBeenCalledTimes(1);
 });
-it("duplicate Play token is invalid explicit evidence, retries are capped", async () => {
+it("duplicate referrer token is invalid and source retries are capped", async () => {
+  rn.Platform.OS = "ios";
   native.readReferrer.mockResolvedValue({
     status: "complete",
     referrer: "lf_token=a&lf_token=b",
@@ -381,7 +385,6 @@ it("desktop adapter chooses the bootstrap scope path and bounds file reads", asy
     exists: async () => true,
     stat,
     read,
-    readClipboard: async () => null,
     sha256: (text) => createHash("sha256").update(text).digest("hex"),
   });
   await adapter.readReceipt("app", "myapp");
@@ -476,54 +479,12 @@ it("two controllers in the same runtime share the persisted instance identity", 
     second.request.mock.calls[0][1].installInstanceId,
   );
 });
-it("iOS reports APK and Play as unavailable without attempting an APK read", async () => {
+it("iOS skips the Android package reader", async () => {
   rn.Platform.OS = "ios";
   const snapshot = await new Sources(config, "ios").collect();
-  expect(snapshot.sourceStates.apk).toBe("unavailable");
+  expect(snapshot.sourceStates.apk).toBeUndefined();
   expect(snapshot.sourceStates.play_referrer).toBe("unavailable");
   expect(native.readPackageSource).not.toHaveBeenCalled();
-});
-
-it("clipboard foreground races retry finitely, while denied access is terminal", async () => {
-  native.readClipboard
-    .mockRejectedValueOnce(
-      Object.assign(new Error("focus"), { code: "BACKGROUND" }),
-    )
-    .mockResolvedValue(
-      "appinstall:v2:YXBw:c2.key." +
-        "a".repeat(16) +
-        "." +
-        "b".repeat(68) +
-        "." +
-        "c".repeat(22),
-    );
-  const source = new Sources(
-    { ...config, clipboardAttribution: true },
-    "focus",
-  );
-  expect((await source.collect()).sourceStates.clipboard).toBe("pending");
-  expect((await source.collect()).evidence).toHaveLength(1);
-  native.readClipboard.mockRejectedValue(
-    Object.assign(new Error("denied"), { code: "PERMISSION_DENIED" }),
-  );
-  const denied = new Sources(
-    { ...config, clipboardAttribution: true },
-    "denied",
-  );
-  expect((await denied.collect()).sourceStates.clipboard).toBe("unavailable");
-  const count = native.readClipboard.mock.calls.length;
-  await denied.collect();
-  expect(native.readClipboard).toHaveBeenCalledTimes(count);
-  native.readClipboard.mockRejectedValue(
-    Object.assign(new Error("focus"), { code: "BACKGROUND" }),
-  );
-  const capped = new Sources(
-    { ...config, clipboardAttribution: true },
-    "capped",
-  );
-  for (let i = 0; i < 4; i++) await capped.collect();
-  expect(native.readClipboard).toHaveBeenCalledTimes(count + 3);
-  expect((await capped.collect()).sourceStates.clipboard).toBe("unavailable");
 });
 
 it("newest link wins even if earlier resolve completes last, and duplicate delivery coalesces", async () => {
@@ -931,7 +892,6 @@ it("old success payload is scrubbed to a marker without HTTP or parameter delive
   expect(result.attributed).toBe(true);
   expect(result.deepLinkData).toBeNull();
   expect(request).not.toHaveBeenCalled();
-  expect(native.readClipboard).not.toHaveBeenCalled();
   expect(native.readReferrer).not.toHaveBeenCalled();
   expect(accept.mock.calls[0][0].deepLinkData).toBeNull();
   const saved = JSON.parse(native.states.get("app")!);
@@ -1059,3 +1019,32 @@ it("a failed marker write cannot stop retries or report success", async () => {
   expect((await m.refresh()).attributed).toBe(true);
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+for (const os of ["android", "windows"]) {
+  it(`skips install and fingerprint when ${os} has no shared package, including after restart`, async () => {
+    rn.Platform.OS = os;
+    native.readPackageSource.mockResolvedValue(null);
+    const fingerprint = vi.fn();
+    const request = vi.fn();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const source = new Sources(config, "no-shared-package");
+      const m = new AttributionManager(
+        configure(config),
+        source,
+        { request } as unknown as Transport,
+        fingerprint,
+        async () => {},
+      );
+      managers.push(m);
+      expect(await m.start()).toMatchObject({
+        installId: "",
+        attributionStatus: "unmatched",
+        isFinal: true,
+        reason: "shared_package_required",
+      });
+      m.dispose();
+    }
+    expect(request).not.toHaveBeenCalled();
+    expect(fingerprint).not.toHaveBeenCalled();
+  });
+}

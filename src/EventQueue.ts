@@ -3,6 +3,7 @@ import { Transport, HttpError, retryable } from "./Transport";
 
 const MAX_EVENTS = 100;
 const MAX_BYTES = 1024 * 1024;
+const RESTORE_BATCH_SIZE = 16;
 export function utf8Bytes(value: string): number {
   let bytes = 0;
   for (let i = 0; i < value.length; i++) {
@@ -35,7 +36,8 @@ interface Entry {
   ready: boolean;
 }
 export class EventQueue {
-  private entries: Entry[] = [];
+  private readonly entries: Entry[] = [];
+  private readonly occupiedSlots = new Uint8Array(MAX_EVENTS);
   private bytes = 0;
   private order = 0;
   private serial: Promise<unknown> = Promise.resolve();
@@ -51,36 +53,46 @@ export class EventQueue {
   async load(installId?: string): Promise<void> {
     if (this.stopped) return;
     // Loading occurs before accepting producers; a failed restore can safely be retried.
-    this.entries = [];
+    this.entries.length = 0;
+    this.occupiedSlots.fill(0);
     this.bytes = 0;
     this.order = 0;
-    const rows = await AsyncStorage.multiGet(
-      Array.from({ length: MAX_EVENTS }, (_, i) => this.slotKey(i)),
-    );
-    if (this.stopped) return;
-    for (let slot = 0; slot < rows.length; slot++) {
-      const raw = rows[slot][1];
-      if (!raw) continue;
-      try {
-        if (raw.length > 65536) throw new Error("Oversized event");
-        const { order, event } = JSON.parse(raw);
-        const bytes = utf8Bytes(raw);
-        if (
-          !Number.isSafeInteger(order) ||
-          typeof event?.eventId !== "string" ||
-          typeof event.eventName !== "string" ||
-          typeof event.timestamp !== "string" ||
-          (installId !== undefined && event.installId !== installId) ||
-          bytes > 65536 ||
-          this.bytes + bytes > MAX_BYTES
-        )
-          throw new Error("Invalid event");
-        this.entries.push({ slot, order, event, bytes, ready: true });
-        this.bytes += bytes;
-        this.order = Math.max(this.order, order);
-      } catch {
-        await AsyncStorage.removeItem(this.slotKey(slot));
+    for (let start = 0; start < MAX_EVENTS; start += RESTORE_BATCH_SIZE) {
+      const keys = Array.from(
+        { length: Math.min(RESTORE_BATCH_SIZE, MAX_EVENTS - start) },
+        (_, i) => this.slotKey(start + i),
+      );
+      const rows = await AsyncStorage.multiGet(keys);
+      if (this.stopped) return;
+      const invalidKeys: string[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const [key, raw] = rows[i];
+        if (!raw) continue;
+        try {
+          if (raw.length > 65536) throw new Error("Oversized event");
+          const { order, event } = JSON.parse(raw);
+          const bytes = utf8Bytes(raw);
+          if (
+            !Number.isSafeInteger(order) ||
+            typeof event?.eventId !== "string" ||
+            typeof event.eventName !== "string" ||
+            typeof event.timestamp !== "string" ||
+            (installId !== undefined && event.installId !== installId) ||
+            bytes > 65536 ||
+            this.bytes + bytes > MAX_BYTES
+          )
+            throw new Error("Invalid event");
+          const slot = start + i;
+          this.entries.push({ slot, order, event, bytes, ready: true });
+          this.occupiedSlots[slot] = 1;
+          this.bytes += bytes;
+          this.order = Math.max(this.order, order);
+        } catch {
+          invalidKeys.push(key);
+        }
       }
+      if (invalidKeys.length) await AsyncStorage.multiRemove(invalidKeys);
+      if (this.stopped) return;
     }
     this.entries.sort((a, b) => a.order - b.order);
     // Resume interrupted upgrades without losing or duplicating persisted events.
@@ -137,9 +149,8 @@ export class EventQueue {
     const bytes = utf8Bytes(raw);
     if (bytes > 65536 || this.bytes + bytes > MAX_BYTES)
       return Promise.resolve(false);
-    const occupied = new Set(this.entries.map((e) => e.slot));
-    let slot = 0;
-    while (occupied.has(slot)) slot++;
+    const slot = this.occupiedSlots.indexOf(0);
+    if (slot < 0) return Promise.resolve(false);
     const entry: Entry = {
       slot,
       order,
@@ -148,6 +159,7 @@ export class EventQueue {
       ready: false,
     };
     this.entries.push(entry);
+    this.occupiedSlots[slot] = 1;
     this.bytes += bytes;
     return this.enqueue(async () => {
       try {
@@ -164,6 +176,7 @@ export class EventQueue {
     const index = this.entries.indexOf(entry);
     if (index >= 0) {
       this.entries.splice(index, 1);
+      this.occupiedSlots[entry.slot] = 0;
       this.bytes -= entry.bytes;
     }
   }
@@ -209,7 +222,8 @@ export class EventQueue {
     this.stop();
     await this.sending?.catch(() => {});
     await this.serial;
-    this.entries = [];
+    this.entries.length = 0;
+    this.occupiedSlots.fill(0);
     this.bytes = 0;
   }
   async clear(): Promise<void> {
@@ -218,7 +232,5 @@ export class EventQueue {
       this.key,
       ...Array.from({ length: MAX_EVENTS }, (_, i) => this.slotKey(i)),
     ]);
-    this.entries = [];
-    this.bytes = 0;
   }
 }

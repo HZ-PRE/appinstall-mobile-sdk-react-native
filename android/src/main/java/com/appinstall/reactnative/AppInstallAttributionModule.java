@@ -1,7 +1,5 @@
 package com.appinstall.reactnative;
 
-import android.content.ClipboardManager;
-import android.content.ClipData;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -57,15 +55,6 @@ public final class AppInstallAttributionModule extends ReactContextBaseJavaModul
     @ReactMethod public void clearState(String scope, Promise promise) { work(promise, () -> { stateFile(scope).delete(); return null; }); }
     @ReactMethod public void newInstanceId(Promise promise) { promise.resolve(UUID.randomUUID().toString()); }
     @ReactMethod public void getTimezone(Promise promise) { promise.resolve(java.util.TimeZone.getDefault().getID()); }
-    @ReactMethod public void readClipboard(Promise promise) { main.post(() -> {
-        try {
-            if (closed || getCurrentActivity() == null || !getCurrentActivity().hasWindowFocus()) { promise.reject("BACKGROUND", "Clipboard requires foreground"); return; }
-            ClipboardManager clipboard = (ClipboardManager) getReactApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData data = clipboard.getPrimaryClip();
-            CharSequence text = data == null || data.getItemCount() == 0 ? null : data.getItemAt(0).getText();
-            promise.resolve(text != null && text.length() <= 8192 ? text.toString() : null);
-        } catch (Exception e) { promise.reject("CLIPBOARD", "Clipboard unavailable"); }
-    }); }
     @ReactMethod public void readPackageSource(Promise promise) { work(promise, () -> {
         String raw = PayloadReader.getString(new File(getReactApplicationContext().getApplicationInfo().sourceDir), 0x71777777);
         if (raw == null || raw.length() > 8192) return null;

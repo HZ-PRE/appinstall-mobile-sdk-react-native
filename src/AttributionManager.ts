@@ -24,6 +24,8 @@ interface State {
   evidence?: unknown[];
   invalidSource?: boolean;
   matched?: boolean;
+  noSharedPackage?: boolean;
+  checkedSharedPackage?: boolean;
   installId?: string;
   finalUnmatched?: Pick<
     InstallAttributionResponse,
@@ -145,11 +147,15 @@ export class AttributionManager {
             await this.source.writeState(JSON.stringify(restored));
           if (this.stopped) return;
           this.state = restored;
-          this.source.restore(restored.sourceSnapshot);
+          if (
+            !this.source.requiredPackageSource ||
+            restored.checkedSharedPackage
+          )
+            this.source.restore(restored.sourceSnapshot);
         });
       }
       if (this.stopped || !this.state) return pending("stopped");
-      const state = this.state;
+      let state = this.state;
       if (state.matched === true)
         return await this.deliver(previouslyMatched(state.installId!));
       if (state.finalUnmatched !== undefined)
@@ -162,9 +168,40 @@ export class AttributionManager {
             isFinal: true,
           }),
         );
+      if (state.noSharedPackage) return this.skipInstall();
+      const requiredSource = this.source.requiredPackageSource;
+      if (requiredSource && !state.checkedSharedPackage) {
+        const local = await this.source.collect();
+        if (this.stopped) return pending("stopped");
+        const evidence = local.evidence.filter(
+          (item) => item.source === requiredSource,
+        );
+        if (!evidence.length) {
+          if (local.sourceStates[requiredSource] === "pending") {
+            this.schedule(1000);
+            return (this.result = pending("package_source_pending"));
+          }
+          const next = {
+            scope: state.scope,
+            instanceId: state.instanceId,
+            noSharedPackage: true,
+          };
+          await this.source.writeState(JSON.stringify(next));
+          this.state = next;
+          return this.skipInstall();
+        }
+        const next = {
+          ...state,
+          ...local,
+          evidence,
+          checkedSharedPackage: true,
+        };
+        await this.source.writeState(JSON.stringify(next));
+        this.state = state = next;
+      }
       const needsSources =
-        !state.sourceStates ||
-        Object.values(state.sourceStates).includes("pending");
+        !this.source.sourceKeys.some((key) => state.sourceStates?.[key]) ||
+        Object.values(state.sourceStates ?? {}).includes("pending");
       // Observe errors on concurrent collectors immediately, including if fingerprinting fails.
       const collecting = needsSources
         ? this.source.collect().then(
@@ -198,8 +235,16 @@ export class AttributionManager {
       const result = parseResult(
         await this.transport.request("/api/sdk/v2/install", {
           ...state.body,
-          sourceStates: state.sourceStates,
-          evidence: state.evidence ?? [],
+          sourceStates: Object.fromEntries(
+            Object.entries(state.sourceStates ?? {}).filter(([key]) =>
+              this.source.sourceKeys.includes(key),
+            ),
+          ),
+          evidence: (state.evidence ?? []).filter((item) =>
+            this.source.sourceKeys.includes(
+              (item as { source: string }).source,
+            ),
+          ),
           ...(state.invalidSource ? { invalidSource: true } : {}),
         }),
       );
@@ -225,6 +270,13 @@ export class AttributionManager {
         );
       return this.current!;
     }
+  }
+  private skipInstall(): Promise<InstallAttributionResponse> {
+    return this.deliver({
+      ...pending("shared_package_required"),
+      attributionStatus: "unmatched",
+      isFinal: true,
+    });
   }
   private async deliver(
     result: InstallAttributionResponse,

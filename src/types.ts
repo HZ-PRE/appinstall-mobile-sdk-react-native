@@ -5,7 +5,6 @@ export interface AppInstallConfig {
   attributionAppId: string;
   appToken: string;
   debug?: boolean;
-  clipboardAttribution?: boolean;
   attributionWindowHours?: number;
   initialAttributionTimeoutMs?: number;
   attributionFallbackURLs?: string[];
@@ -18,7 +17,6 @@ export interface AppInstallConfig {
   navigationRef?: NavigationContainerRefLike;
 }
 export interface DesktopAdapter {
-  readClipboard(): Promise<string | null>;
   /** Read at most 2049 bytes; reject receipts larger than 2048 bytes. */
   readReceipt(
     appId: string,
@@ -125,7 +123,6 @@ export interface NativeBridge {
   writeState(scope: string, value: string): Promise<void>;
   clearState(scope: string): Promise<void>;
   newInstanceId(): Promise<string>;
-  readClipboard(): Promise<string | null>;
   readPackageSource(): Promise<string | null>;
   readReferrer(): Promise<{ status: SourceStatus; referrer?: string }>;
   getTimezone(): Promise<string>;

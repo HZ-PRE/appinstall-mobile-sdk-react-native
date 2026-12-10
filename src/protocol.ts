@@ -79,7 +79,7 @@ export function configure(c: AppInstallConfig): AppInstallConfig {
 export function immutable(r?: InstallAttributionResponse): boolean {
   return (
     !!r?.isFinal &&
-    !!r.installId &&
+    (!!r.installId || r.reason === "shared_package_required") &&
     ((r.attributionStatus === "matched" &&
       r.attributed &&
       (!!r.deepLinkData || r.reason === "already_matched")) ||

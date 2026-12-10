@@ -51,13 +51,6 @@ RCT_EXPORT_METHOD(clearState:(NSString *)scope resolver:(RCTPromiseResolveBlock)
 }
 RCT_EXPORT_METHOD(newInstanceId:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve([NSUUID UUID].UUIDString.lowercaseString); }
 RCT_EXPORT_METHOD(getTimezone:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve([NSTimeZone localTimeZone].name); }
-RCT_EXPORT_METHOD(readClipboard:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-  if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) { reject(@"BACKGROUND", @"Clipboard requires foreground", nil); return; }
-  NSString *text = [UIPasteboard generalPasteboard].string;
-  resolve(text && text.length <= 8192 ? text : [NSNull null]);
-  });
-}
 RCT_EXPORT_METHOD(readPackageSource:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve([NSNull null]); }
 RCT_EXPORT_METHOD(readReferrer:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@{@"status": @"unavailable"}); }
 @end

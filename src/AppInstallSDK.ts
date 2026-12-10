@@ -167,7 +167,7 @@ export class AppInstallSDK {
             this.eventsReady = true;
             this.triggerEvents();
           };
-          void this.prepareEvents().catch(() => {});
+          if (result.installId) void this.prepareEvents().catch(() => {});
         }
         if (epoch !== this.epoch) return;
         const changed = JSON.stringify(this.last) !== JSON.stringify(result);

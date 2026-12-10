@@ -31,7 +31,6 @@ const result = await AppInstall.init({
   appScheme: 'yourapp',
   attributionAppId: '管理后台应用 ID',
   appToken: 'SDK 公共 token', // 填写本应用的 SDK token，不得填写平台管理员令牌
-  clipboardAttribution: true, // 按宿主同意流程启用；系统仍可能显示粘贴提示
   attributionWindowHours: 24,
   initialAttributionTimeoutMs: 1500,
 });

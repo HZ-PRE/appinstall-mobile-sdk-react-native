@@ -49,66 +49,23 @@ const token = {
   test: (value: string) =>
     value?.length === 43 && /^[A-Za-z0-9_-]+$/.test(value),
 };
-const blankPrefix = "\u2063\u2060\u2063\u200b\u2060\u2063\u200b\u2063",
-  blankSuffix = "\u2063\u200b\u2060\u2063",
-  alphabet = "\u200b\u200c\u200d\u2060";
 export function parseCredential(
   raw: string | null,
   source: string,
   appId: string,
 ): Evidence | null {
-  if (!raw || raw.length > 8192) return null;
-  if (source === "clipboard" && raw.startsWith(blankPrefix)) {
-    if (!raw.endsWith(blankSuffix)) return null;
-    const body = raw.slice(blankPrefix.length, -blankSuffix.length);
-    if (!body.length || body.length > 7200 || body.length % 4) return null;
-    let text = "";
-    for (let i = 0; i < body.length; i += 4) {
-      let code = 0;
-      for (let j = 0; j < 4; j++) {
-        const v = alphabet.indexOf(body[i + j]);
-        if (v < 0) return null;
-        code = (code << 2) | v;
-      }
-      if (code < 32 || code > 126) return null;
-      text += String.fromCharCode(code);
-    }
-    raw = text;
-  }
-  if (raw.length > 2048) return null;
-  if (/[\r\n]/.test(raw)) return null;
+  if (!raw || raw.length > 2048 || source !== "apk") return null;
   const p = raw.split(":");
-  const click = source === "apk" && p[0] === "appinstall-click",
-    channel = source === "apk" && !click;
   if (
-    p.length !== (channel ? 5 : 4) ||
-    p[0] !==
-      (channel
-        ? "appinstall-package"
-        : click
-          ? "appinstall-click"
-          : "appinstall") ||
-    p[1] !== (source === "clipboard" ? "v2" : "v1") ||
-    p[2] !== scope64(appId)
+    p.length !== 5 ||
+    p[0] !== "appinstall-package" ||
+    p[1] !== "v1" ||
+    p[2] !== scope64(appId) ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p[3]) ||
+    !token.test(p[4])
   )
     return null;
-  const value = p[p.length - 1];
-  if (source === "clipboard")
-    return /^c2\.[A-Za-z0-9_-]{1,32}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{68}\.[A-Za-z0-9_-]{22}$/.test(
-      value,
-    )
-      ? { source, token: value }
-      : null;
-  if (
-    !token.test(value) ||
-    (channel && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p[3]))
-  )
-    return null;
-  return {
-    source: click ? "apk_click" : source,
-    token: value,
-    ...(channel ? { linkId: p[3] } : {}),
-  };
+  return { source: "apk", token: p[4], linkId: p[3] };
 }
 export function queryValues(query: string, key: string): string[] {
   return query.split("&").flatMap((part) => {
@@ -126,8 +83,21 @@ export function queryValues(query: string, key: string): string[] {
 export function parseReceipt(
   raw: string | null,
   appId: string,
+  windows = false,
 ): Evidence | null {
-  if (raw == null) return null;
+  if (raw == null || raw.length > 2048) return null;
+  if (windows) {
+    const fields = raw.split("|");
+    const age = Date.now() - Number(fields[1]);
+    if (!Number.isFinite(age) || age < 0) return null;
+    if (fields.length === 2 && fields[0] === "pending" && age < 600000)
+      throw Object.assign(new Error("Installer in progress"), {
+        code: "NOT_READY",
+      });
+    if (fields.length !== 3 || fields[0] !== "ready" || age >= 86400000)
+      return null;
+    raw = fields[2];
+  }
   const p = raw.trim().split(":");
   if (
     raw.length > 2048 ||
@@ -167,6 +137,12 @@ export class Sources {
   private generation = 0;
   readonly desktop =
     Platform.OS === "windows" || (Platform.OS as string) === "macos";
+  readonly requiredPackageSource =
+    Platform.OS === "android"
+      ? "apk"
+      : Platform.OS === "windows"
+        ? "install_file"
+        : undefined;
   readonly native: NativeBridge | undefined =
     NativeModules.AppInstallAttribution;
   readonly key: string;
@@ -209,12 +185,18 @@ export class Sources {
     });
   }
   restore(snapshot?: SourceSnapshot): void {
-    if (snapshot?.entries) this.snapshot = JSON.parse(JSON.stringify(snapshot));
+    if (snapshot?.entries) {
+      for (const key of this.sourceKeys)
+        if (snapshot.entries[key])
+          this.snapshot.entries[key] = snapshot.entries[key];
+    }
+  }
+  get sourceKeys(): string[] {
+    if (this.requiredPackageSource) return [this.requiredPackageSource];
+    return this.desktop ? ["launch_uri", "install_file"] : ["play_referrer"];
   }
   async collect(): Promise<CollectedSources> {
-    const keys = this.desktop
-      ? ["clipboard", "launch_uri", "install_file"]
-      : ["clipboard", "apk", "play_referrer"];
+    const keys = this.sourceKeys;
     if (AppState.currentState && AppState.currentState !== "active")
       return {
         sourceStates: Object.fromEntries(
@@ -265,7 +247,11 @@ export class Sources {
                 status:
                   e instanceof SyntaxError
                     ? "complete"
-                    : transient && attempts < 3
+                    : transient &&
+                        attempts <
+                          (this.requiredPackageSource === "install_file"
+                            ? 12
+                            : 3)
                       ? "pending"
                       : "unavailable",
                 attempts,
@@ -280,32 +266,24 @@ export class Sources {
       }
       jobs.push(job);
     };
-    if (this.config.clipboardAttribution)
-      collect("clipboard", async () =>
-        parseCredential(
-          await (this.desktop
-            ? this.config.desktopAdapter!.readClipboard()
-            : this.native!.readClipboard()),
-          "clipboard",
-          this.config.attributionAppId,
-        ),
-      );
     if (this.desktop) {
-      collect("launch_uri", async () =>
-        parseLaunch(
-          await Linking.getInitialURL(),
-          this.config.attributionAppId,
-          this.config.appScheme,
-        ),
-      );
+      if (!this.requiredPackageSource)
+        collect("launch_uri", async () =>
+          parseLaunch(
+            await Linking.getInitialURL(),
+            this.config.attributionAppId,
+            this.config.appScheme,
+          ),
+        );
       collect("install_file", async () =>
         parseReceipt(
-          await this.config.desktopAdapter!.readReceipt(
+          (await this.config.desktopAdapter?.readReceipt(
             this.config.attributionAppId,
             this.config.appScheme,
             this.config.desktopReceiptPath,
-          ),
+          )) ?? null,
           this.config.attributionAppId,
+          this.requiredPackageSource === "install_file",
         ),
       );
     } else {
@@ -317,48 +295,55 @@ export class Sources {
             this.config.attributionAppId,
           ),
         );
-      else this.snapshot.entries.apk = { status: "unavailable" };
-      const previous = this.snapshot.entries.play_referrer;
-      if (!previous || previous.status === "pending") {
-        let job = this.jobs.get("play_referrer");
-        if (!job) {
-          const attempts = (previous?.attempts ?? 0) + 1;
-          this.snapshot.entries.play_referrer = { status: "pending", attempts };
-          job = (async () => {
-            let status: SourceStatus = "pending",
-              evidence: Evidence | null = null,
-              invalid = false;
-            try {
-              const result = await deadline(this.native!.readReferrer(), 6000);
-              status = ["complete", "unavailable"].includes(result.status)
-                ? result.status
-                : "pending";
-              if (status === "complete" && result.referrer) {
-                const values = queryValues(result.referrer, "lf_token");
-                if (values.length === 1 && token.test(values[0]))
-                  evidence = { source: "play_referrer", token: values[0] };
-                else if (values.length) invalid = true;
+      else {
+        const previous = this.snapshot.entries.play_referrer;
+        if (!previous || previous.status === "pending") {
+          let job = this.jobs.get("play_referrer");
+          if (!job) {
+            const attempts = (previous?.attempts ?? 0) + 1;
+            this.snapshot.entries.play_referrer = {
+              status: "pending",
+              attempts,
+            };
+            job = (async () => {
+              let status: SourceStatus = "pending",
+                evidence: Evidence | null = null,
+                invalid = false;
+              try {
+                const result = await deadline(
+                  this.native!.readReferrer(),
+                  6000,
+                );
+                status = ["complete", "unavailable"].includes(result.status)
+                  ? result.status
+                  : "pending";
+                if (status === "complete" && result.referrer) {
+                  const values = queryValues(result.referrer, "lf_token");
+                  if (values.length === 1 && token.test(values[0]))
+                    evidence = { source: "play_referrer", token: values[0] };
+                  else if (values.length) invalid = true;
+                }
+              } catch (e) {
+                if (e instanceof URIError) invalid = true;
               }
-            } catch (e) {
-              if (e instanceof URIError) invalid = true;
-            }
-            if (gen === this.generation) {
-              this.snapshot.entries.play_referrer = {
-                status:
-                  status === "pending" && attempts >= 3
-                    ? "unavailable"
-                    : status,
-                attempts,
-                evidence,
-              };
-              this.snapshot.invalidSource ||= invalid;
-            }
-          })().finally(() => {
-            if (gen === this.generation) this.jobs.delete("play_referrer");
-          });
-          this.jobs.set("play_referrer", job);
+              if (gen === this.generation) {
+                this.snapshot.entries.play_referrer = {
+                  status:
+                    status === "pending" && attempts >= 3
+                      ? "unavailable"
+                      : status,
+                  attempts,
+                  evidence,
+                };
+                this.snapshot.invalidSource ||= invalid;
+              }
+            })().finally(() => {
+              if (gen === this.generation) this.jobs.delete("play_referrer");
+            });
+            this.jobs.set("play_referrer", job);
+          }
+          jobs.push(job);
         }
-        jobs.push(job);
       }
     }
     await deadline(Promise.all(jobs), 200).catch(() => {});

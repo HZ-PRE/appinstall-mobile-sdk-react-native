@@ -11,7 +11,6 @@ const native = vi.hoisted(() => {
       states.delete(scope);
     }),
     newInstanceId: vi.fn(async () => crypto.randomUUID()),
-    readClipboard: vi.fn(async (): Promise<string | null> => null),
     readPackageSource: vi.fn(async (): Promise<string | null> => null),
     readReferrer: vi.fn(async () => ({ status: "unavailable" })),
     getTimezone: vi.fn(async () => "Asia/Shanghai"),

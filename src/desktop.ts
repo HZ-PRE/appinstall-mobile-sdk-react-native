@@ -1,8 +1,7 @@
 import type { DesktopAdapter } from "./types";
-/** Bind the desktop host's existing filesystem/clipboard modules; mobile bundles need neither. */
+/** Bind the desktop host's existing filesystem modules; mobile bundles need neither. */
 export interface DesktopIO {
   platform: "windows" | "macos";
-  readClipboard(): Promise<string | null>;
   exists(path: string): Promise<boolean>;
   read(
     path: string,
@@ -20,7 +19,6 @@ export interface DesktopIO {
 }
 export function createDesktopAdapter(io: DesktopIO): DesktopAdapter {
   return {
-    readClipboard: () => io.readClipboard(),
     async readReceipt(appId, scheme, override) {
       let path = override;
       if (!path && io.platform === "windows" && io.localAppData) {
@@ -32,8 +30,9 @@ export function createDesktopAdapter(io: DesktopIO): DesktopAdapter {
           "/AppInstall/Install/" +
           hash +
           "/install.receipt";
-        if (await io.exists(candidate)) path = candidate;
+        path = candidate;
       }
+      if (!path && io.platform === "windows") return null;
       path ??=
         io.applicationSupportDirectory.replace(/[\\/]$/, "") +
         "/appinstall/" +

@@ -95,3 +95,35 @@ it("drain releases queued memory but durable events survive a new instance", asy
   expect(restored.count).toBe(0);
   expect(transport.request).toHaveBeenCalledTimes(1);
 });
+
+it("restores persisted events in bounded batches and reuses freed slots", async () => {
+  const request = vi.fn().mockResolvedValue({ acknowledged: true });
+  const transport = { request } as unknown as Transport;
+  for (let i = 0; i < 34; i++) {
+    const raw =
+      i === 1
+        ? "{}"
+        : JSON.stringify({
+            order: i,
+            event: { eventId: String(i), eventName: "test", timestamp: "now" },
+          });
+    await AsyncStorage.setItem("bounded:slot:" + i, raw);
+  }
+  const queue = new EventQueue("bounded", transport);
+  await queue.load();
+  const batches = vi.mocked(AsyncStorage.multiGet).mock.calls;
+  expect(batches.flatMap(([keys]) => keys)).toHaveLength(100);
+  expect(batches.every(([keys]) => keys.length <= 16)).toBe(true);
+  expect(AsyncStorage.multiRemove).toHaveBeenCalledWith(["bounded:slot:1"]);
+  expect(queue.count).toBe(33);
+  await queue.add({ eventId: "new", eventName: "test", timestamp: "now" });
+  expect(vi.mocked(AsyncStorage.setItem).mock.lastCall?.[0]).toBe(
+    "bounded:slot:1",
+  );
+  await queue.flush();
+  expect(request.mock.calls.map(([, event]) => event.eventId)).toEqual([
+    "0",
+    ...Array.from({ length: 32 }, (_, i) => String(i + 2)),
+    "new",
+  ]);
+});

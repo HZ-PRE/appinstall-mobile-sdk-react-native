@@ -27,12 +27,15 @@ export class FingerprintCollector {
     const platform = Platform.OS as string;
     const appVersion = DeviceInfo.getVersion(),
       version = DeviceInfo.getSystemVersion();
+    let intl: Intl.ResolvedDateTimeFormatOptions | undefined;
+    const intlOptions = () =>
+      (intl ??= Intl.DateTimeFormat().resolvedOptions());
     let timezone = "";
     try {
       timezone = await deadline(
         Promise.resolve(
           NativeModules.AppInstallAttribution?.getTimezone(),
-        ).then((v) => v || Intl.DateTimeFormat().resolvedOptions().timeZone),
+        ).then((v) => v || intlOptions().timeZone),
         200,
       );
     } catch {
@@ -47,13 +50,12 @@ export class FingerprintCollector {
     )
       .map(normalizeLanguageTag)
       .filter((s: unknown) => typeof s === "string") as string[];
-    let intlLocale: string | undefined;
-    try {
-      intlLocale = normalizeLanguageTag(
-        Intl.DateTimeFormat().resolvedOptions().locale,
-      );
-    } catch {}
-    if (!locales.length && intlLocale) locales.push(intlLocale);
+    if (!locales.length) {
+      try {
+        const locale = normalizeLanguageTag(intlOptions().locale);
+        if (locale) locales.push(locale);
+      } catch {}
+    }
     const signals: Record<string, unknown> = {
       screenUnit: "physical",
       timezoneOffsetMinutes: new Date().getTimezoneOffset(),
@@ -61,8 +63,9 @@ export class FingerprintCollector {
       collectedAt: new Date().toISOString(),
     };
     if (Number.isFinite(ratio) && ratio > 0) signals.pixelRatio = ratio;
+    const androidModel = platform === "android" ? DeviceInfo.getModel() : "";
     if (platform === "android") {
-      signals.deviceModel = DeviceInfo.getModel();
+      signals.deviceModel = androidModel;
       try {
         const abis = await deadline(DeviceInfo.supportedAbis(), 200);
         const families = new Set(
@@ -98,11 +101,7 @@ export class FingerprintCollector {
     try {
       equipment = this.formatEquipment(
         platform === "android"
-          ? [
-              DeviceInfo.getBrand(),
-              DeviceInfo.getModel(),
-              DeviceInfo.getDeviceSync(),
-            ]
+          ? [DeviceInfo.getBrand(), androidModel, DeviceInfo.getDeviceSync()]
           : ["ios", "macos"].includes(platform)
             ? ["Apple", DeviceInfo.getModel(), DeviceInfo.getDeviceId()]
             : platform === "windows"

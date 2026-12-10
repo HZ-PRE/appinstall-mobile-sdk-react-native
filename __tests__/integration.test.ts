@@ -17,7 +17,6 @@ it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
       attributionAppId: f.attributionAppId,
       appToken: f.appToken,
       deviceId: "consented-rn-id",
-      clipboardAttribution: true,
       initialAttributionTimeoutMs: 10000,
     };
     const realFetch = globalThis.fetch;
@@ -34,35 +33,20 @@ it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
     });
     vi.stubGlobal("fetch", request);
     try {
-      for (const mode of [
-        "clipboard",
-        "apk",
-        "play",
-        "windows",
-        "macos",
-        "probability",
-      ]) {
+      for (const mode of ["apk", "windows", "macos"]) {
         await AsyncStorage.clear();
         native.states.clear();
         rn.Platform.OS = ["windows", "macos"].includes(mode) ? mode : "android";
-        native.readClipboard.mockResolvedValue(
-          mode === "clipboard" ? f.clipboard : null,
-        );
         native.readPackageSource.mockResolvedValue(
           mode === "apk" ? f.apk : null,
         );
-        native.readReferrer.mockResolvedValue(
-          mode === "play"
-            ? ({ status: "complete", referrer: f.play } as never)
-            : { status: "unavailable" },
-        );
+        native.readReferrer.mockResolvedValue({ status: "unavailable" });
         const c = {
           ...config,
           deviceId: config.deviceId + "-" + mode,
           ...(["windows", "macos"].includes(mode)
             ? {
                 desktopAdapter: {
-                  readClipboard: async () => null,
                   readReceipt: async () => f[mode],
                 },
               }
@@ -73,8 +57,7 @@ it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
           const first = await sdk.init(c);
           expect(first.attributed, mode).toBe(true);
           expect(first.isFinal, mode).toBe(true);
-          if (mode === "probability")
-            expect(first.attributionScope).toBe("probabilistic");
+          if (mode !== "macos") expect(first.attributionScope).toBe("channel");
           if (!["windows", "macos"].includes(mode))
             expect(first.deepLinkData?.customParameters?.inviter).toBe(
               "rn-" + mode,
@@ -107,7 +90,7 @@ it.skipIf(!process.env.APPINSTALL_RN_FIXTURE)(
           sdk.dispose();
         }
       }
-      rn.Platform.OS = "android";
+      rn.Platform.OS = "ios";
       const noClickConfig: AppInstallConfig = {
         ...config,
         ...f.zeroCandidateApp,

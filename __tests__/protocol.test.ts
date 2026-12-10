@@ -80,30 +80,11 @@ describe("current protocol", () => {
     });
     expect(immutable(result)).toBe(true);
   });
-  it("parses app scoped hidden ciphertext without retaining unrelated clipboard", () => {
-    const token =
-      "c2.key." + "a".repeat(16) + "." + "b".repeat(68) + "." + "c".repeat(22);
-    const text = `appinstall:v2:${scope64("app")}:${token}`;
-    expect(parseCredential(blank(text), "clipboard", "app")).toEqual({
-      source: "clipboard",
-      token,
-    });
-    for (const value of [
-      "hello",
-      blank(text) + "x",
-      text.replace("key", "!"),
-      text + "x",
-      "x".repeat(9000),
-    ])
-      expect(parseCredential(value, "clipboard", "app")).toBeNull();
-    expect(parseCredential(text, "clipboard", "other")).toBeNull();
-    expect(scope64("中文")).toBe(Buffer.from("中文").toString("base64url"));
-  });
-  it("distinguishes dedicated APK from reusable channel evidence", () => {
+  it("accepts only shared APK package credentials", () => {
     const token = "a".repeat(43);
     expect(
       parseCredential(`appinstall-click:v1:YXBw:${token}`, "apk", "app"),
-    ).toEqual({ source: "apk_click", token });
+    ).toBeNull();
     const linkId = "11111111-1111-4111-8111-111111111111";
     expect(
       parseCredential(
