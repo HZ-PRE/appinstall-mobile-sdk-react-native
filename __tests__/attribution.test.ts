@@ -1021,11 +1021,12 @@ it("a failed marker write cannot stop retries or report success", async () => {
 });
 
 for (const os of ["android", "windows"]) {
-  it(`skips install and fingerprint when ${os} has no shared package, including after restart`, async () => {
+  it(`uploads once when ${os} has no shared package and restores the final result`, async () => {
     rn.Platform.OS = os;
     native.readPackageSource.mockResolvedValue(null);
-    const fingerprint = vi.fn();
-    const request = vi.fn();
+    const fingerprint = vi.fn(() => FingerprintCollector.collect());
+    const result = { ...finalUnmatched, reason: "below_required_score" };
+    const request = vi.fn().mockResolvedValue(result);
     for (let attempt = 0; attempt < 2; attempt++) {
       const source = new Sources(config, "no-shared-package");
       const m = new AttributionManager(
@@ -1036,15 +1037,16 @@ for (const os of ["android", "windows"]) {
         async () => {},
       );
       managers.push(m);
-      expect(await m.start()).toMatchObject({
-        installId: "",
-        attributionStatus: "unmatched",
-        isFinal: true,
-        reason: "shared_package_required",
-      });
+      expect(await m.start()).toMatchObject(result);
       m.dispose();
     }
-    expect(request).not.toHaveBeenCalled();
-    expect(fingerprint).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "/api/sdk/v2/install",
+      expect.objectContaining({
+        evidence: [],
+        sourceStates: { [os === "android" ? "apk" : "install_file"]: "unavailable" },
+      }),
+    );
+    expect(fingerprint).toHaveBeenCalledTimes(1);
   });
 }

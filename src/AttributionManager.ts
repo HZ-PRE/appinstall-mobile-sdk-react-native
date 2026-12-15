@@ -24,7 +24,6 @@ interface State {
   evidence?: unknown[];
   invalidSource?: boolean;
   matched?: boolean;
-  noSharedPackage?: boolean;
   checkedSharedPackage?: boolean;
   installId?: string;
   finalUnmatched?: Pick<
@@ -168,7 +167,6 @@ export class AttributionManager {
             isFinal: true,
           }),
         );
-      if (state.noSharedPackage) return this.skipInstall();
       const requiredSource = this.source.requiredPackageSource;
       if (requiredSource && !state.checkedSharedPackage) {
         const local = await this.source.collect();
@@ -176,24 +174,20 @@ export class AttributionManager {
         const evidence = local.evidence.filter(
           (item) => item.source === requiredSource,
         );
-        if (!evidence.length) {
-          if (local.sourceStates[requiredSource] === "pending") {
-            this.schedule(1000);
-            return (this.result = pending("package_source_pending"));
-          }
-          const next = {
-            scope: state.scope,
-            instanceId: state.instanceId,
-            noSharedPackage: true,
-          };
-          await this.source.writeState(JSON.stringify(next));
-          this.state = next;
-          return this.skipInstall();
+        if (
+          !evidence.length &&
+          local.sourceStates[requiredSource] === "pending"
+        ) {
+          this.schedule(1000);
+          return (this.result = pending("package_source_pending"));
         }
+        // The server decides whether this app still has a managed installer.
         const next = {
           ...state,
-          ...local,
           evidence,
+          sourceStates: {
+            [requiredSource]: evidence.length ? "complete" : "unavailable",
+          },
           checkedSharedPackage: true,
         };
         await this.source.writeState(JSON.stringify(next));
@@ -270,13 +264,6 @@ export class AttributionManager {
         );
       return this.current!;
     }
-  }
-  private skipInstall(): Promise<InstallAttributionResponse> {
-    return this.deliver({
-      ...pending("shared_package_required"),
-      attributionStatus: "unmatched",
-      isFinal: true,
-    });
   }
   private async deliver(
     result: InstallAttributionResponse,
